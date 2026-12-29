@@ -1,0 +1,10 @@
+server_url: https://control-plane.example.internal:8443
+server_ca_file: /etc/infrapilot/control-plane-ca.crt
+registration_token: REPLACE_WITH_ONE_TIME_TOKEN
+server_name: production-vps-01
+certificate_file: /var/lib/infrapilot/agent.crt
+private_key_file: /var/lib/infrapilot/agent.key
+root_path: /
+heartbeat_interval: 15s
+metrics_interval: 15s
+poll_interval: 3s

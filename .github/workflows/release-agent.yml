@@ -1,0 +1,67 @@
+name: Release Agent
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build Linux Agent
+        env:
+          GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          export GOARCH
+          CGO_ENABLED=0 GOOS=linux \
+            go build -trimpath \
+              -ldflags=-X=main.version="$VERSION" \
+              -o "infrapilot-agent-linux-$GOARCH" ./agent/cmd/agent
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-${{ matrix.goarch }}
+          path: infrapilot-agent-linux-${{ matrix.goarch }}
+          if-no-files-found: error
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create checksums and optional signature
+        env:
+          AGENT_RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.AGENT_RELEASE_SIGNING_PRIVATE_KEY }}
+        run: |
+          cd release-assets
+          sha256sum infrapilot-agent-linux-amd64 infrapilot-agent-linux-arm64 > SHA256SUMS
+          if [[ -n "$AGENT_RELEASE_SIGNING_PRIVATE_KEY" ]]; then
+            umask 077
+            printf '%s' "$AGENT_RELEASE_SIGNING_PRIVATE_KEY" > signing-private-key.pem
+            openssl pkey -in signing-private-key.pem -noout
+            openssl dgst -sha256 -sign signing-private-key.pem -out SHA256SUMS.sig SHA256SUMS
+            rm -f signing-private-key.pem
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release-assets/*

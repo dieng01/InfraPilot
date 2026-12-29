@@ -1,0 +1,6 @@
+.git
+.next
+node_modules
+**/*_test.go
+!apps/api/*_test.go
+!apps/worker/*_test.go

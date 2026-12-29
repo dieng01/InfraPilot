@@ -1,0 +1,266 @@
+name: infrapilot
+
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deployments/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      dashboard:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 128M
+    networks: [frontend, backend]
+
+  api:
+    build:
+      context: .
+      dockerfile: deployments/docker/api.Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://infrapilot:infrapilot@postgres:5432/infrapilot?sslmode=disable}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JWT_SECRET: ${JWT_SECRET:-development-secret-change-me}
+      DEPLOYMENT_ENCRYPTION_KEY: ${DEPLOYMENT_ENCRYPTION_KEY:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-minio:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-${MINIO_USER:-infrapilot}}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-${MINIO_PASSWORD:-infrapilot-minio}}
+      S3_ARTIFACTS_BUCKET: ${S3_ARTIFACTS_BUCKET:-infrapilot-artifacts}
+      S3_USE_SSL: ${S3_USE_SSL:-false}
+      AGENT_CA_DIR: /var/lib/infrapilot/ca
+      AGENT_SERVER_NAMES: ${AGENT_SERVER_NAMES:-localhost,api}
+      AGENT_PUBLIC_URL: ${AGENT_PUBLIC_URL:-https://localhost:8443}
+      LOKI_URL: ${LOKI_URL:-http://loki:3100}
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-http://localhost}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      GITHUB_APP_PRIVATE_KEY_FILE: ${GITHUB_APP_PRIVATE_KEY_FILE:-}
+      GITHUB_APP_WEBHOOK_SECRET: ${GITHUB_APP_WEBHOOK_SECRET:-}
+    ports:
+      - "8443:8443"
+    volumes:
+      - agent_ca_data:/var/lib/infrapilot/ca
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      agent-ca-init:
+        condition: service_completed_successfully
+      loki:
+        condition: service_healthy
+    networks: [frontend, backend]
+    healthcheck:
+      test: ["CMD", "/infrapilot-api", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 512M
+
+  agent-ca-init:
+    image: busybox:1.37.0
+    command: ["sh", "-c", "chown 65532:65532 /ca && chmod 700 /ca"]
+    user: "0:0"
+    volumes:
+      - agent_ca_data:/ca
+    networks: [backend]
+
+  worker:
+    build:
+      context: .
+      dockerfile: deployments/docker/worker.Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://infrapilot:infrapilot@postgres:5432/infrapilot?sslmode=disable}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      DEPLOYMENT_ENCRYPTION_KEY: ${DEPLOYMENT_ENCRYPTION_KEY:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-minio:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-${MINIO_USER:-infrapilot}}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-${MINIO_PASSWORD:-infrapilot-minio}}
+      S3_BUCKET: ${S3_BUCKET:-infrapilot-backups}
+      S3_USE_SSL: ${S3_USE_SSL:-false}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/infrapilot-worker", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 1G
+    networks: [backend]
+
+  dashboard:
+    build:
+      context: ./apps/dashboard
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "const os=require('os');const ip=Object.values(os.networkInterfaces()).flat().find(n=>n.family==='IPv4'&&!n.internal).address;fetch('http://'+ip+':3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 512M
+    networks: [frontend]
+
+  migrate:
+    image: migrate/migrate:v4.18.3
+    command: ["-source=file:///migrations","-database","${DATABASE_URL:-postgres://infrapilot:[REDACTED]@postgres:5432/infrapilot?sslmode=disable}","up"]
+    volumes:
+      - ./migrations:/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [backend]
+
+  api-integration-test:
+    profiles: ["test"]
+    build:
+      context: .
+      dockerfile: deployments/docker/integration-test.Dockerfile
+    environment:
+      TEST_DATABASE_URL: "${TEST_DATABASE_URL:-${DATABASE_URL:-postgres://infrapilot:infrapilot@postgres:5432/infrapilot?sslmode=disable}}"
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks: [backend]
+
+  postgres:
+    image: postgres:17.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-infrapilot}
+      POSTGRES_USER: ${POSTGRES_USER:-infrapilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-infrapilot}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-infrapilot} -d ${POSTGRES_DB:-infrapilot}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 1G
+    networks: [backend]
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server","--appendonly","yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+    networks: [backend]
+
+  minio:
+    image: elestio/minio:latest@sha256:25348a257f1ece1b192f25f6cd9854618fa86422ac87b494b5d4e629c556d4bd
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_USER:-infrapilot}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:-infrapilot-minio}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/ready > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 1G
+    networks: [backend]
+
+  loki:
+    image: grafana/loki:3.5.7
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - ./configs/loki-config.yaml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    healthcheck:
+      test: ["CMD", "/busybox/wget", "-q", "--spider", "http://127.0.0.1:3100/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+    networks: [backend]
+
+networks:
+  frontend:
+  backend:
+    internal: true
+
+volumes:
+  postgres_data:
+  redis_data:
+  loki_data:
+  caddy_data:
+  caddy_config:
+  agent_ca_data:
+  minio_data:

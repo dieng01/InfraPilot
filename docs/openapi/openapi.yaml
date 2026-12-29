@@ -1,0 +1,1366 @@
+openapi: 3.1.0
+info:
+  title: InfraPilot API
+  version: 0.1.0
+  description: Foundation API for the self-hosted InfraPilot control plane.
+servers:
+  - url: /api/v1
+    description: Dashboard/API endpoint (JWT authentication)
+  - url: https://localhost:8443/api/v1/agent/v1
+    description: Agent endpoint (TLS; mTLS required except registration)
+paths:
+  /health:
+    get:
+      operationId: health
+      responses:
+        "200":
+          description: The API and database are healthy.
+  /auth/register:
+    post:
+      operationId: register
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organization, email, password]
+              properties:
+                organization:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  minLength: 8
+                name:
+                  type: string
+      responses:
+        "201":
+          description: Organization and owner account created.
+  /auth/login:
+    post:
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string, format: email}
+                password: {type: string}
+      responses:
+        "200":
+          description: Short-lived JWT access token; sets an HttpOnly refresh-token cookie.
+  /auth/refresh:
+    post:
+      operationId: refreshSession
+      security: [{refreshCookie: []}]
+      responses:
+        "200": {description: Rotated refresh cookie and new short-lived access token}
+        "401": {description: Refresh session is invalid, expired, or revoked}
+  /auth/logout:
+    post:
+      operationId: logout
+      security: [{refreshCookie: []}]
+      responses:
+        "204": {description: Current session revoked and refresh cookie cleared}
+  /auth/password-reset/request:
+    post:
+      operationId: requestPasswordReset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string, format: email}
+      responses:
+        "202": {description: Generic response to prevent account enumeration}
+        "503": {description: SMTP delivery is not configured}
+  /auth/password-reset/confirm:
+    post:
+      operationId: confirmPasswordReset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: {type: string}
+                password: {type: string, minLength: 8, maxLength: 72}
+      responses:
+        "200": {description: Password updated and all existing sessions revoked}
+        "400": {description: Reset token is invalid or expired}
+  /auth/sessions:
+    get:
+      operationId: listSessions
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Active sessions belonging to the current user}
+    delete:
+      operationId: revokeAllSessions
+      security: [{bearerAuth: []}]
+      responses:
+        "204": {description: All active sessions revoked}
+  /auth/sessions/{id}:
+    delete:
+      operationId: revokeSession
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "204": {description: Session revoked}
+        "404": {description: Session not found}
+  /users/me:
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Current user}
+  /organizations:
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization list}
+  /servers:
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Server list}
+    post:
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string}
+                hostname: {type: string}
+                ip_address: {type: string}
+      responses:
+        "201": {description: Pending server created}
+  /servers/registration-tokens:
+    post:
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [server_name]
+              properties:
+                server_name: {type: string, maxLength: 150}
+      responses:
+        "201":
+          description: One-time registration token and CA certificate. Token expires in 15 minutes.
+  /servers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Server detail}
+    put:
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 150}
+      responses:
+        "200": {description: Updated server display name}
+  /servers/{id}/metrics:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: limit
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 500, default: 120}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Historical server metrics, ordered oldest to newest}
+  /servers/{id}/credentials:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      operationId: listServerCredentials
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Recent credential metadata, without private keys}
+        "403": {description: server.read permission is required}
+  /servers/{id}/credentials/re-enrollment-token:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      operationId: createServerReenrollmentToken
+      security: [{bearerAuth: []}]
+      responses:
+        "201": {description: One-time, 15-minute token bound to the existing server}
+        "403": {description: server.update permission is required}
+  /servers/{id}/credentials/revoke-all:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      operationId: revokeAllServerCredentials
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: {type: string, maxLength: 250}
+      responses:
+        "204": {description: All active credentials were revoked}
+        "403": {description: server.update permission is required}
+  /servers/{id}/credentials/{credentialId}/revoke:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: credentialId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      operationId: revokeServerCredential
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: {type: string, maxLength: 250}
+      responses:
+        "204": {description: Credential revoked}
+        "404": {description: Credential not found for this server}
+        "403": {description: server.update permission is required}
+  /servers/{id}/services:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Service inventory job queued}
+  /servers/{id}/services/inventory:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Most recently collected service inventory}
+  /servers/{id}/services/{action}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: action
+        in: path
+        required: true
+        schema: {type: string, enum: [start, stop, restart, enable, disable]}
+      - name: name
+        in: query
+        required: true
+        schema: {type: string}
+    post:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Service job queued}
+  /servers/{id}/services/{service}/status:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: service
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Service status job queued}
+  /servers/{id}/containers:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Container inventory job queued}
+  /servers/{id}/processes:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Bounded process inventory job queued}
+  /servers/{id}/processes/inventory:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          description: Most recently collected process inventory
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [pid, name, status]
+                      properties:
+                        pid: {type: integer, minimum: 1}
+                        name: {type: string, maxLength: 255}
+                        status: {type: string, maxLength: 50}
+                  truncated: {type: boolean}
+                  collected_at: {type: [string, "null"], format: date-time}
+  /servers/{id}/ports:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Bounded listening port inventory job queued}
+  /servers/{id}/ports/inventory:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          description: Most recently collected TCP listeners and bound UDP ports
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [protocol, address, port, pid]
+                      properties:
+                        protocol: {type: string, enum: [tcp, udp]}
+                        address: {type: string, maxLength: 64}
+                        port: {type: integer, minimum: 1, maximum: 65535}
+                        pid: {type: integer, minimum: 0}
+                  truncated: {type: boolean}
+                  collected_at: {type: [string, "null"], format: date-time}
+  /servers/{id}/firewall:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Read-only firewall inventory job queued}
+  /servers/{id}/firewall/inventory:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          description: Latest UFW/firewalld inventory; status is unknown before the first collection, unavailable if no supported tool is installed, or unsupported on other operating systems.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, providers, truncated]
+                properties:
+                  status: {type: string, enum: [unknown, active, inactive, unavailable, unsupported]}
+                  providers:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, status, rules, truncated]
+                      properties:
+                        name: {type: string, enum: [ufw, firewalld]}
+                        status: {type: string, enum: [active, inactive]}
+                        rules:
+                          type: array
+                          items:
+                            type: object
+                            required: [detail]
+                            properties:
+                              detail: {type: string, maxLength: 512}
+                        truncated: {type: boolean}
+                  truncated: {type: boolean}
+                  collected_at: {type: [string, "null"], format: date-time}
+  /servers/{id}/containers/inventory:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Most recently collected container inventory}
+  /servers/{id}/containers/{container}/logs:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: container
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Bounded container log job queued}
+  /servers/{id}/containers/{action}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: action
+        in: path
+        required: true
+        schema: {type: string, enum: [start, stop, restart]}
+      - name: container_id
+        in: query
+        required: true
+        schema: {type: string}
+    post:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Container operation job queued}
+  /servers/{id}/images:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Docker image inventory job queued}
+  /applications:
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization-scoped applications}
+    post:
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 150}
+      responses:
+        "201": {description: Docker application created}
+  /github/installations:
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization-scoped GitHub App installations}
+        "403": {description: Requires deployment.read}
+    post:
+      security: [{bearerAuth: []}]
+      description: Creates a single-use, ten-minute installation state bound to the current user and organization, then returns the GitHub App installation URL.
+      responses:
+        "200": {description: Installation URL}
+        "403": {description: Requires security.manage}
+        "503": {description: GitHub App integration is not configured}
+  /github/installations/{installationId}/repositories:
+    parameters:
+      - name: installationId
+        in: path
+        required: true
+        schema: {type: integer, format: int64, minimum: 1}
+    get:
+      security: [{bearerAuth: []}]
+      description: Lists repositories accessible to an active installation owned by the caller's organization. Installation tokens are ephemeral and are not persisted.
+      responses:
+        "200": {description: Accessible repositories}
+        "404": {description: Installation not found in this organization}
+        "502": {description: GitHub API unavailable}
+  /github/setup:
+    get:
+      security: []
+      description: GitHub App setup callback. Verifies a one-time state and the installation with the GitHub API before linking it to the originating organization.
+      parameters:
+        - name: installation_id
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 1}
+        - name: setup_action
+          in: query
+          required: true
+          schema: {type: string, enum: [install]}
+        - name: state
+          in: query
+          required: true
+          schema: {type: string, minLength: 64, maxLength: 64}
+      responses:
+        "303": {description: Installation verified and linked}
+        "400": {description: Invalid or expired setup state}
+        "409": {description: State already used or installation belongs to another organization}
+  /webhooks/github:
+    post:
+      security: []
+      description: Verifies X-Hub-Signature-256 over the bounded raw body, records X-GitHub-Delivery idempotently and validates push repository/branch binding. Matching pushes are recorded as blocked_sandbox; no untrusted source is built or deployed until sandbox acceptance.
+      parameters:
+        - name: X-Hub-Signature-256
+          in: header
+          required: true
+          schema: {type: string, pattern: "^sha256=[0-9a-f]{64}$"}
+        - name: X-GitHub-Delivery
+          in: header
+          required: true
+          schema: {type: string, format: uuid}
+        - name: X-GitHub-Event
+          in: header
+          required: true
+          schema: {type: string, maxLength: 64}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        "202": {description: Delivery recorded, duplicate, ignored or blocked pending sandbox}
+        "401": {description: Invalid webhook signature}
+        "409": {description: Delivery ID reused with different content}
+        "413": {description: Payload exceeds 1 MiB}
+  /applications/{id}/github:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Tenant-scoped repository connection or null}
+    post:
+      security: [{bearerAuth: []}]
+      description: Verifies installation, repository and branch access through GitHub App API before storing a tenant-scoped connection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [installation_id, repository_id, branch, environment_id]
+              properties:
+                installation_id: {type: integer, format: int64, minimum: 1}
+                repository_id: {type: integer, format: int64, minimum: 1}
+                branch: {type: string, minLength: 1, maxLength: 255}
+                environment_id: {type: string, format: uuid}
+      responses:
+        "200": {description: Repository connected}
+        "400": {description: Repository or branch is not accessible to the installation}
+        "403": {description: Requires deployment.create}
+        "404": {description: Installation or environment not found in this organization/application}
+        "503": {description: GitHub App integration is not configured}
+    delete:
+      security: [{bearerAuth: []}]
+      responses:
+        "204": {description: Repository disconnected}
+        "403": {description: Requires deployment.create}
+        "404": {description: Connection not found}
+  /applications/{id}/environments:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Application environments and assigned servers}
+    post:
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, environment_type, server_id]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 50}
+                environment_type: {type: string, enum: [development, staging, production]}
+                server_id: {type: string, format: uuid}
+                domain: {type: string, maxLength: 255}
+      responses:
+        "201": {description: Environment assigned to a tenant-owned server}
+  /applications/{id}/environments/{environmentId}/variables:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: environmentId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Configured variable names only; values are never returned}
+    put:
+      security: [{bearerAuth: []}]
+      description: Replaces all variables; the value map has a 32 KiB total value limit. Values are encrypted at rest and plaintext is never returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [values]
+              properties:
+                values:
+                  type: object
+                  maxProperties: 128
+                  additionalProperties: {type: string, maxLength: 16384}
+      responses:
+        "200": {description: Variables encrypted and replaced}
+        "403": {description: Requires deployment.secrets.manage}
+        "503": {description: Deployment encryption key is not configured}
+  /applications/{id}/artifacts:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization-scoped ZIP artifact metadata}
+        "403": {description: Requires deployment.read}
+    post:
+      security: [{bearerAuth: []}]
+      description: Uploads one private ZIP source artifact. Validates ZIP structure, paths, file types, compressed/expanded sizes, entry count and compression ratios. Maximum 50 MiB compressed, 250 MiB expanded, 10,000 entries, 64 MiB per file, 100 artifacts/1 GiB per application, four concurrent uploads and a two-minute request read timeout. Does not extract or execute source.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: {type: string, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary, description: ZIP archive, maximum 50 MiB}
+      responses:
+        "201": {description: ZIP validated and stored in private S3-compatible object storage}
+        "400": {description: Invalid multipart request or unsafe/invalid ZIP}
+        "403": {description: Requires deployment.create}
+        "409": {description: Idempotency-Key conflicts or application artifact quota is exceeded}
+        "413": {description: Upload exceeds the 50 MiB limit}
+        "429": {description: Concurrent ZIP upload limit reached}
+        "502": {description: Object storage upload failed}
+        "503": {description: Artifact object storage is not configured}
+  /applications/{id}/artifacts/{artifactId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: artifactId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    delete:
+      security: [{bearerAuth: []}]
+      description: Removes a private artifact object and its tenant-scoped metadata.
+      responses:
+        "204": {description: Artifact deleted}
+        "403": {description: Requires deployment.create}
+        "404": {description: Artifact not found}
+        "502": {description: Object storage deletion failed}
+        "503": {description: Artifact object storage is not configured}
+  /applications/{id}/domains:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization-scoped custom domain mappings and DNS challenges}
+        "403": {description: Requires deployment.read}
+    post:
+      security: [{bearerAuth: []}]
+      description: Creates a pending domain challenge. Only successful image deployments with a loopback-published host port can be mapped; Compose deployments are not supported.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [domain, deployment_id]
+              properties:
+                domain: {type: string, maxLength: 253, description: Public DNS hostname; wildcard and IP hosts are not accepted}
+                deployment_id: {type: string, format: uuid}
+      responses:
+        "201": {description: Pending domain and TXT record name/value returned}
+        "400": {description: Invalid public hostname or deployment ID}
+        "403": {description: Requires deployment.create}
+        "409": {description: Deployment is not eligible or domain is already connected}
+  /applications/{id}/domains/{domainId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: domainId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    delete:
+      security: [{bearerAuth: []}]
+      description: Removes pending DNS challenges immediately; active routes are removed by the managed-host Agent.
+      responses:
+        "202": {description: Caddy route removal queued}
+        "204": {description: Pending DNS mapping deleted}
+        "403": {description: Requires deployment.create}
+        "404": {description: Domain not found}
+  /applications/{id}/domains/{domainId}/verify:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: domainId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      security: [{bearerAuth: []}]
+      description: Resolves _infrapilot-challenge.<domain>; a matching TXT proof is required before queueing an Agent job that adds the Caddy route.
+      responses:
+        "202": {description: DNS proof accepted and Caddy route provisioning queued}
+        "403": {description: Requires deployment.create}
+        "409": {description: Domain or deployment is no longer eligible}
+        "422": {description: TXT record is missing or does not match}
+  /applications/{id}/deployments:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Recent deployment history}
+    post:
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: {type: string, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [environment_id]
+              description: Provide either image with container_port or compose_yaml, not both.
+              properties:
+                environment_id: {type: string, format: uuid}
+                image: {type: string, maxLength: 512, description: Public Docker Hub image reference}
+                container_port: {type: integer, minimum: 1, maximum: 65535}
+                host_port: {type: integer, minimum: 0, maximum: 65535, description: Optional; bound to loopback when greater than zero}
+                compose_yaml: {type: string, maxLength: 65536, description: Restricted Compose subset with at most 8 prebuilt Docker Hub services. Docker API only; no build, command, volumes, host network, privileged mode, inline environment values, UDP, or non-loopback published ports. Containers have resource/storage limits and share an internal network.}
+      responses:
+        "202": {description: Deployment accepted for Agent execution}
+        "409": {description: Target Agent offline or idempotency key conflict}
+  /deployments/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization-scoped deployment status and container details}
+  /deployments/{id}/logs:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Deployment event and failure log entries}
+  /deployments/{id}/rollback:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: {type: string, maxLength: 128}
+      responses:
+        "202": {description: New rollback deployment queued}
+        "403": {description: Requires deployment.rollback}
+        "409": {description: Deployment is already latest or Agent is offline}
+  /workflows:
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization-scoped workflow definitions}
+    post:
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, definition]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 150}
+                definition:
+                  type: object
+                  required: [steps]
+                  properties:
+                    steps:
+                      type: array
+                      minItems: 1
+                      maxItems: 20
+                      items:
+                        type: object
+                        required: [key, type, config]
+                        properties:
+                          key: {type: string, maxLength: 100}
+                          type:
+                            type: string
+                            enum: [workflow.delay, workflow.condition, backup.verify, deployment.wait, server.service.restart, server.container.restart]
+                          config: {type: object}
+      responses:
+        "201": {description: Validated workflow created}
+        "403": {description: Caller lacks workflow or step permissions}
+  /workflows/{id}/run:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      security: [{bearerAuth: []}]
+      responses:
+        "202": {description: Workflow run queued}
+        "404": {description: Workflow is unavailable in the caller's organization}
+  /workflow-runs/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization-scoped workflow run and step results}
+        "404": {description: Workflow run not found}
+  /jobs:
+    get:
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: server_id
+          in: query
+          required: false
+          schema: {type: string, format: uuid}
+      responses:
+        "200": {description: Organization job history, optionally filtered by server}
+  /register:
+    post:
+      servers:
+        - url: https://localhost:8443/api/v1/agent/v1
+      description: Register with a one-time token and a signed PKCS#10 CSR.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [registration_token, name, csr_pem]
+              properties:
+                registration_token: {type: string}
+                name: {type: string, maxLength: 150}
+                hostname: {type: string, maxLength: 255}
+                os_name: {type: string, maxLength: 100}
+                os_version: {type: string, maxLength: 100}
+                architecture: {type: string, maxLength: 50}
+                agent_version: {type: string, maxLength: 50}
+                csr_pem: {type: string}
+      responses:
+        "201": {description: Server identity and client certificate issued}
+  /heartbeat:
+    servers:
+      - url: https://localhost:8443/api/v1/agent/v1
+    post:
+      security: [{agentMTLS: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                agent_version: {type: string}
+      responses:
+        "204": {description: Heartbeat recorded}
+  /credentials/renew:
+    servers:
+      - url: https://localhost:8443/api/v1/agent/v1
+    post:
+      operationId: renewAgentCertificate
+      security: [{agentMTLS: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [csr_pem]
+              properties:
+                csr_pem: {type: string, maxLength: 16384}
+      responses:
+        "201": {description: New client certificate for the same Agent identity}
+        "401": {description: Current certificate is expired or revoked}
+  /logs/batch:
+    servers:
+      - url: https://localhost:8443/api/v1/agent/v1
+    post:
+      operationId: submitAgentLogBatch
+      security: [{agentMTLS: []}]
+      description: >-
+        Accepts at most 100 records and 256 KiB per request. Each message is
+        limited to 4 KiB; the Control Plane redacts sensitive values again
+        before forwarding to Loki.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entries]
+              properties:
+                entries:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [timestamp, level, source, message]
+                    properties:
+                      timestamp: {type: string, format: date-time}
+                      level: {type: string, enum: [DEBUG, INFO, WARN, ERROR]}
+                      source: {type: string, enum: [agent, systemd, docker]}
+                      message: {type: string, minLength: 1, maxLength: 4096}
+      responses:
+        "204": {description: Batch accepted by Loki}
+        "400": {description: Invalid, stale, or oversized log batch}
+        "401": {description: Agent certificate is missing, expired, or revoked}
+        "502": {description: Loki could not accept the batch; Agent may retry}
+  /metrics:
+    servers:
+      - url: https://localhost:8443/api/v1/agent/v1
+    post:
+      security: [{agentMTLS: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cpu_usage, memory_used, memory_total, disk_used, disk_total]
+              properties:
+                cpu_usage: {type: number, minimum: 0, maximum: 100}
+                memory_used: {type: integer, minimum: 0}
+                memory_total: {type: integer, minimum: 0}
+                disk_used: {type: integer, minimum: 0}
+                disk_total: {type: integer, minimum: 0}
+                network_rx: {type: integer, minimum: 0}
+                network_tx: {type: integer, minimum: 0}
+                collected_at: {type: string, format: date-time}
+      responses:
+        "204": {description: Metrics recorded}
+  /jobs/poll:
+    servers:
+      - url: https://localhost:8443/api/v1/agent/v1
+    get:
+      security: [{agentMTLS: []}]
+      responses:
+        "200": {description: Leased job, if available}
+        "204": {description: No job available}
+  /jobs/{id}/ack:
+    servers:
+      - url: https://localhost:8443/api/v1/agent/v1
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      security: [{agentMTLS: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lease_token]
+              properties:
+                lease_token: {type: string, format: uuid}
+      responses:
+        "204": {description: Job acknowledged}
+  /jobs/{id}/result:
+    servers:
+      - url: https://localhost:8443/api/v1/agent/v1
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      security: [{agentMTLS: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, lease_token]
+              properties:
+                status: {type: string, enum: [succeeded, failed]}
+                result: {type: object}
+                error: {type: string, maxLength: 4096}
+                lease_token: {type: string, format: uuid}
+      responses:
+        "204": {description: Job result recorded}
+  /monitors:
+    get:
+      operationId: listMonitors
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization-scoped monitors and current status}
+    post:
+      operationId: createMonitor
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, type, target]
+              properties:
+                name: {type: string, maxLength: 150}
+                type: {type: string, enum: [http, tcp, dns]}
+                target: {type: string, maxLength: 2048}
+                interval_seconds: {type: integer, minimum: 60, maximum: 3600}
+                timeout_seconds: {type: integer, minimum: 1, maximum: 30}
+                expected_status: {type: integer, minimum: 100, maximum: 599}
+                expected_value: {type: string, maxLength: 255}
+                retries: {type: integer, minimum: 0, maximum: 5}
+                failure_threshold: {type: integer, minimum: 1, maximum: 5}
+      responses:
+        "201": {description: Monitor created}
+        "400": {description: Invalid or prohibited target}
+  /monitors/{monitorId}/history:
+    get:
+      operationId: monitorHistory
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: monitorId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000}}
+      responses:
+        "200": {description: Bounded check and latency history}
+  /monitors/{monitorId}:
+    delete:
+      operationId: disableMonitor
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: monitorId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "204": {description: Monitor disabled and active incidents resolved}
+        "404": {description: Monitor not found}
+  /logs:
+    get:
+      operationId: searchLogs
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: server_id, in: query, schema: {type: string, format: uuid}}
+        - {name: application_id, in: query, schema: {type: string, format: uuid}}
+        - {name: environment_id, in: query, schema: {type: string, format: uuid}}
+        - {name: deployment_id, in: query, schema: {type: string, format: uuid}}
+        - {name: source, in: query, schema: {type: string, enum: [agent, systemd, docker]}}
+        - {name: level, in: query, schema: {type: string, enum: [DEBUG, INFO, WARN, ERROR]}}
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
+        - {name: keyword, in: query, schema: {type: string, maxLength: 200}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500}}
+      responses:
+        "200": {description: Tenant-scoped Loki log streams}
+        "400": {description: Invalid or unbounded query}
+  /incidents:
+    get:
+      operationId: listIncidents
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization incident list}
+  /incidents/{incidentId}:
+    get:
+      operationId: getIncident
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: incidentId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Incident and timeline}
+        "404": {description: Incident not found}
+    patch:
+      operationId: updateIncident
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: incidentId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: {type: string, enum: [acknowledged, resolved]}
+                assigned_to: {type: string, format: uuid}
+      responses:
+        "200": {description: Incident updated}
+  /incidents/{incidentId}/events:
+    post:
+      operationId: addIncidentNote
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: incidentId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        "201": {description: Incident note added to the timeline}
+        "404": {description: Incident not found}
+  /maintenance-windows:
+    get:
+      operationId: listMaintenanceWindows
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Active and upcoming maintenance windows}
+    post:
+      operationId: createMaintenanceWindow
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, starts_at, ends_at]
+              properties:
+                name: {type: string, maxLength: 150}
+                starts_at: {type: string, format: date-time}
+                ends_at: {type: string, format: date-time}
+                monitor_ids: {type: array, items: {type: string, format: uuid}, maxItems: 100}
+      responses:
+        "201": {description: Maintenance window created}
+  /maintenance-windows/{windowId}:
+    delete:
+      operationId: deleteMaintenanceWindow
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: windowId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "204": {description: Maintenance window deleted}
+        "404": {description: Maintenance window not found}
+  /notification-channels:
+    get:
+      operationId: listNotificationChannels
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Channel metadata; secret endpoints are never returned}
+    post:
+      operationId: createNotificationChannel
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, type, url]
+              properties:
+                name: {type: string, maxLength: 150}
+                type: {type: string, enum: [webhook, slack, teams]}
+                url: {type: string, format: uri}
+      responses:
+        "201": {description: Encrypted HTTPS channel created}
+        "503": {description: Secret encryption is not configured}
+  /notification-channels/{channelId}:
+    delete:
+      operationId: disableNotificationChannel
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: channelId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "204": {description: Notification channel disabled}
+        "404": {description: Notification channel not found}
+  /status-pages:
+    get:
+      operationId: listStatusPages
+      security: [{bearerAuth: []}]
+      responses:
+        "200": {description: Organization status pages}
+    post:
+      operationId: createStatusPage
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, slug, monitor_ids]
+              properties:
+                name: {type: string, maxLength: 150}
+                slug: {type: string, maxLength: 80}
+                description: {type: string, maxLength: 1000}
+                published: {type: boolean}
+                monitor_ids: {type: array, items: {type: string, format: uuid}, minItems: 1, maxItems: 100}
+      responses:
+        "201": {description: Status page created}
+  /status-pages/{pageId}:
+    patch:
+      operationId: setStatusPagePublished
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: pageId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [published]
+              properties:
+                published: {type: boolean}
+      responses:
+        "200": {description: Status page publication state updated}
+        "404": {description: Status page not found}
+  /status/{slug}:
+    get:
+      operationId: publicStatusPage
+      security: []
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, maxLength: 80}}
+      responses:
+        "200": {description: Public status and component uptime}
+        "404": {description: Status page is unpublished or not found}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: infrapilot_refresh
+    agentMTLS:
+      type: mutualTLS

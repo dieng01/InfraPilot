@@ -1,0 +1,2272 @@
+Blueprint phát triển ServerOS Clone – InfraPilot
+ServerOS: https://github.com/serveroshq/panel
+
+Internal MVP
+ Go-first architecture
+ Self-hosted
+
+Tôi muốn xây dựng sản phẩm với tên InfraPilot - clone từ ServerOS: https://github.com/serveroshq/panel - chỉ clone 1 số tính năng tôi muốn – một nền tảng quản trị VPS/server, triển khai ứng dụng, monitoring, backup và automation tập trung, có trải nghiệm tương tự các nền tảng ServerOS/PaaS nhưng được thiết kế để triển khai trong hạ tầng nội bộ.
+
+Điểm quan trọng: không nên xây dựng một hệ thống phân tán quá phức tạp ngay từ đầu. Với MVP nội bộ, nên sử dụng Go Modular Monolith cho Control Plane, Go Agent cài trên từng server và một hệ thống Worker xử lý tác vụ bất đồng bộ.
+
+MVP cần tập trung vào một vòng đời hoàn chỉnh:
+1. Đăng ký server.
+2. Agent kết nối về Control Plane.
+3. Dashboard hiển thị trạng thái và tài nguyên server.
+4. Deploy ứng dụng lên server.
+5. Theo dõi deployment, log và health check.
+6. Tự động backup và phục hồi.
+7. Quản lý quyền truy cập và audit.
+1. Phạm vi và chiến lược MVP
+1.1. Feature scope
+Không nên cố gắng hoàn thành tất cả tính năng enterprise trong phiên bản đầu tiên. Tôi chia thành ba nhóm.
+Module	MVP	Giai đoạn sau
+Server Management	CPU/RAM/Disk, Services, Processes, Containers	Network flow, advanced diagnostics
+Application Deployment	Git, ZIP, Docker, Compose	Blue-green, canary deployment
+Monitoring	Uptime, HTTP/TCP checks, metrics	Advanced alerting, anomaly detection
+Logging	Centralized logs, search	Log analytics, retention policies
+Backup	Scheduled backup, offsite storage, restore	Incremental backup, cross-region DR
+Automation	Workflow engine, scheduler, alerts	Visual workflow builder
+Team & Security	RBAC, 2FA, Google Sign-in, Audit	SSO/SAML, SCIM, custom roles nâng cao
+Domain & HTTPS	Domain mapping, Let's Encrypt	Wildcard, advanced DNS integrations
+Preview Environment	Staging, basic PR preview	Dynamic environments, auto cleanup
+Lưu ý: SSO, SCIM và custom roles nâng cao không nên là blocker cho MVP. Có thể xây dựng cấu trúc dữ liệu hỗ trợ chúng từ đầu nhưng triển khai sau.
+1.2. Kiến trúc công nghệ đề xuất
+InfraPilot Technology Stack
+Backend
+- Go
+- Chi hoặc Gin
+- sqlc
+- pgx
+- OpenAPI
+
+Frontend
+- Next.js
+- TypeScript
+- Tailwind CSS
+- shadcn/ui
+
+Data & Queue
+- PostgreSQL
+- Redis
+- Object Storage
+
+Infrastructure
+- Docker
+- Docker Compose
+- Caddy
+- Linux systemd
+
+Monitoring
+- Prometheus-compatible metrics
+- Loki
+- Grafana
+
+Security
+- JWT
+- mTLS
+- TOTP 2FA
+- RBAC
+
+
+
+Tôi khuyến nghị sử dụng:
+- Go cho Control Plane, Worker và Agent.
+- PostgreSQL làm database chính.
+- Redis cho queue, cache và distributed locks.
+- S3-compatible storage như MinIO để lưu backup và deployment artifacts.
+- Docker Compose để triển khai chính InfraPilot.
+- Caddy để reverse proxy và tự động cấp HTTPS cho dashboard.
+- Loki để lưu trữ và tìm kiếm logs.
+Không cần Kubernetes cho MVP. Docker Compose đủ để vận hành một hệ thống internal có quy mô vừa và nhỏ.
+2. System Architecture
+2.1. High-level architecture
+User / Administrator
+
+Browser · Dashboard · REST API
+
+Caddy Reverse Proxy
+
+HTTPS · Routing · TLS
+
+InfraPilot Control Plane – Go
+Auth & RBAC
+
+
+Server Manager
+
+
+Deployment Manager
+
+
+Monitoring Manager
+
+
+Logging Manager
+
+
+Backup Manager
+
+
+Workflow Engine
+
+
+Audit Manager
+
+
+
+
+Internal services
+
+PostgreSQL
+
+Persistent data
+
+
+Redis
+
+Queue / Cache
+
+
+MinIO
+
+Artifacts / Backup
+
+
+
+Worker dispatches jobs · Agents initiate outbound connections
+
+Go Worker
+
+Deploy · Backup · Workflow · Scheduler
+
+
+External Integrations
+
+GitHub · Email · Google OAuth
+
+
+
+Managed Servers
+VPS 01 – Go Agent
+
+Docker · systemd · Metrics
+
+
+VPS 02 – Go Agent
+
+Docker · systemd · Metrics
+
+
+VPS 03 – Go Agent
+
+Docker · systemd · Metrics
+
+
+VPS N – Go Agent
+
+Docker · systemd · Metrics
+
+
+
+
+2.2. Thành phần và trách nhiệm
+Component	Trách nhiệm
+Web Dashboard	Quản lý server, ứng dụng, deployment, monitoring
+API Server	Xử lý REST API, authentication, authorization
+Control Plane	Điều phối toàn bộ hệ thống
+Worker	Xử lý deployment, backup, workflow
+Go Agent	Thu thập metrics và thực thi lệnh được cấp phép
+PostgreSQL	Lưu dữ liệu nghiệp vụ
+Redis	Queue, locks, cache
+MinIO	Lưu ZIP, build artifacts, backup
+Loki	Tập trung logs
+Caddy	HTTPS và reverse proxy
+2.3. Tại sao chọn Modular Monolith?
+Trong MVP, các module cùng chạy trong một Go application nhưng được tách biệt theo domain.
+
+Ví dụ:
+API Request
+    |
+    v
+Server Module
+    |
+    v
+Server Repository
+    |
+    v
+PostgreSQL
+
+Deployment Request
+    |
+    v
+Deployment Module
+    |
+    v
+Job Queue
+    |
+    v
+Worker
+    |
+    v
+Agent
+
+
+Ưu điểm:
+- Dễ phát triển và debug.
+- Dễ deploy.
+- Không cần duy trì nhiều microservices.
+- Có thể tách module thành service độc lập khi cần.
+- Dễ quản lý transaction trong PostgreSQL.
+Không nên chia thành 8–10 microservices ngay từ đầu.
+3. Repository Structure
+Đề xuất Monorepo để dễ quản lý toàn bộ source code.
+infrapilot/
+│
+├── apps/
+│   ├── api/
+│   │   └── main.go
+│   │
+│   ├── worker/
+│   │   └── main.go
+│   │
+│   └── dashboard/
+│       ├── app/
+│       ├── components/
+│       ├── hooks/
+│       ├── services/
+│       ├── stores/
+│       └── package.json
+│
+├── agent/
+│   ├── cmd/
+│   │   └── agent/
+│   │       └── main.go
+│   │
+│   ├── internal/
+│   │   ├── collector/
+│   │   │   ├── cpu.go
+│   │   │   ├── memory.go
+│   │   │   ├── disk.go
+│   │   │   ├── network.go
+│   │   │   └── process.go
+│   │   │
+│   │   ├── docker/
+│   │   │   └── client.go
+│   │   │
+│   │   ├── systemd/
+│   │   │   └── manager.go
+│   │   │
+│   │   ├── firewall/
+│   │   │   └── manager.go
+│   │   │
+│   │   ├── executor/
+│   │   │   ├── registry.go
+│   │   │   └── executor.go
+│   │   │
+│   │   ├── transport/
+│   │   │   └── client.go
+│   │   │
+│   │   └── config/
+│   │       └── config.go
+│   │
+│   └── go.mod
+│
+├── internal/
+│   ├── auth/
+│   ├── users/
+│   ├── organizations/
+│   ├── servers/
+│   ├── deployments/
+│   ├── applications/
+│   ├── monitoring/
+│   ├── logging/
+│   ├── backups/
+│   ├── workflows/
+│   ├── notifications/
+│   ├── audit/
+│   ├── github/
+│   └── platform/
+│       ├── database/
+│       ├── redis/
+│       ├── queue/
+│       ├── storage/
+│       ├── crypto/
+│       └── http/
+│
+├── pkg/
+│   ├── apierrors/
+│   ├── logger/
+│   ├── validator/
+│   └── types/
+│
+├── migrations/
+│   ├── 001_initial_schema.sql
+│   ├── 002_server_management.sql
+│   ├── 003_deployments.sql
+│   └── ...
+│
+├── deployments/
+│   ├── docker/
+│   ├── compose/
+│   └── caddy/
+│
+├── configs/
+├── scripts/
+├── docs/
+│   ├── architecture/
+│   ├── api/
+│   ├── security/
+│   └── runbooks/
+│
+├── Makefile
+├── go.work
+└── README.md
+
+
+Quy ước: apps/ chứa entry point, internal/ chứa business logic, agent/ là chương trình độc lập cài trên managed server.
+4. Database Design
+4.1. Database architecture
+Sử dụng PostgreSQL làm database chính.
+
+Các domain chính:
+1. Identity & Organization.
+2. Server Management.
+3. Application & Deployment.
+4. Monitoring & Logging.
+5. Backup & Recovery.
+6. Workflow Automation.
+7. Security & Audit.
+Các bảng nên sử dụng UUID làm primary key, có created_at, updated_at và organization_id khi thuộc phạm vi tổ chức.
+4.2. Identity & Team
+Identity domain
+organizations
+
+users
+
+organization_members
+
+roles
+
+permissions
+
+user_mfa
+
+oauth_accounts
+
+
+
+Các bảng quan trọng:
+CREATE TABLE organizations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(150) NOT NULL,
+    slug VARCHAR(100) UNIQUE NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email VARCHAR(255) UNIQUE NOT NULL,
+    full_name VARCHAR(150),
+    password_hash TEXT,
+    status VARCHAR(20) NOT NULL DEFAULT 'active',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE organization_members (
+    organization_id UUID REFERENCES organizations(id),
+    user_id UUID REFERENCES users(id),
+    role_id UUID,
+    status VARCHAR(20) NOT NULL DEFAULT 'active',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (organization_id, user_id)
+);
+
+CREATE TABLE roles (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID REFERENCES organizations(id),
+    name VARCHAR(100) NOT NULL,
+    is_system BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE TABLE permissions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    code VARCHAR(100) UNIQUE NOT NULL,
+    description TEXT
+);
+
+CREATE TABLE role_permissions (
+    role_id UUID REFERENCES roles(id),
+    permission_id UUID REFERENCES permissions(id),
+    PRIMARY KEY (role_id, permission_id)
+);
+
+
+organization_members cho phép một user tham gia nhiều tổ chức. Đây là cấu trúc tốt hơn việc gắn role trực tiếp vào user.
+4.3. Server Management
+CREATE TABLE servers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id),
+    name VARCHAR(150) NOT NULL,
+    hostname VARCHAR(255),
+    ip_address INET,
+    os_name VARCHAR(100),
+    os_version VARCHAR(100),
+    architecture VARCHAR(50),
+    agent_version VARCHAR(50),
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
+    last_seen_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE server_credentials (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    server_id UUID NOT NULL REFERENCES servers(id),
+    certificate_serial VARCHAR(255),
+    certificate_fingerprint VARCHAR(255),
+    status VARCHAR(20) NOT NULL DEFAULT 'active',
+    expires_at TIMESTAMPTZ
+);
+
+CREATE TABLE server_metrics (
+    id BIGSERIAL PRIMARY KEY,
+    server_id UUID NOT NULL REFERENCES servers(id),
+    cpu_usage DOUBLE PRECISION,
+    memory_used BIGINT,
+    memory_total BIGINT,
+    disk_used BIGINT,
+    disk_total BIGINT,
+    network_rx BIGINT,
+    network_tx BIGINT,
+    collected_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX idx_server_metrics_time
+ON server_metrics(server_id, collected_at DESC);
+
+CREATE TABLE server_services (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    server_id UUID NOT NULL REFERENCES servers(id),
+    service_name VARCHAR(255) NOT NULL,
+    service_status VARCHAR(30),
+    enabled BOOLEAN,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(server_id, service_name)
+);
+
+
+Ngoài ra cần các bảng:
+- server_process_snapshots
+- server_containers
+- server_ports
+- server_firewall_rules
+- server_agent_tokens
+- server_registrations
+Đối với metrics, không nên giữ dữ liệu tần suất cao vô thời hạn trong bảng PostgreSQL thông thường. Nên partition theo thời gian, tạo retention policy và có thể bổ sung TimescaleDB khi cần.
+4.4. Application & Deployment
+CREATE TABLE applications (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id),
+    name VARCHAR(150) NOT NULL,
+    app_type VARCHAR(30) NOT NULL,
+    repository_url TEXT,
+    default_branch VARCHAR(255),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE environments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    application_id UUID NOT NULL REFERENCES applications(id),
+    name VARCHAR(50) NOT NULL,
+    environment_type VARCHAR(30) NOT NULL,
+    server_id UUID REFERENCES servers(id),
+    domain VARCHAR(255),
+    UNIQUE(application_id, name)
+);
+
+CREATE TABLE deployments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    application_id UUID NOT NULL REFERENCES applications(id),
+    environment_id UUID NOT NULL REFERENCES environments(id),
+    version VARCHAR(100),
+    commit_sha VARCHAR(100),
+    status VARCHAR(30) NOT NULL,
+    started_at TIMESTAMPTZ,
+    completed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE deployment_logs (
+    id BIGSERIAL PRIMARY KEY,
+    deployment_id UUID NOT NULL REFERENCES deployments(id),
+    level VARCHAR(20),
+    message TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE environment_variables (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    environment_id UUID NOT NULL REFERENCES environments(id),
+    key VARCHAR(255) NOT NULL,
+    encrypted_value BYTEA NOT NULL,
+    is_secret BOOLEAN NOT NULL DEFAULT FALSE,
+    UNIQUE(environment_id, key)
+);
+
+
+Không lưu plaintext secrets trong database. Nên dùng envelope encryption với key mã hóa chính được lưu ngoài PostgreSQL.
+4.5. Monitoring, Backup và Workflow
+Các bảng đề xuất:
+Domain	Tables
+Monitoring	monitors, monitor_checks, incidents, maintenance_windows
+Status Page	status_pages, status_page_components
+Backup	backup_policies, backup_runs, backup_artifacts, restore_runs
+Workflow	workflows, workflow_versions, workflow_runs, workflow_steps, workflow_step_runs
+Audit	audit_logs
+Notification	notification_channels, notification_events
+GitHub	github_installations, webhook_events
+Ví dụ schema workflow:
+CREATE TABLE workflows (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id),
+    name VARCHAR(150) NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    definition JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE workflow_runs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    workflow_id UUID NOT NULL REFERENCES workflows(id),
+    status VARCHAR(30) NOT NULL,
+    started_at TIMESTAMPTZ,
+    completed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE workflow_step_runs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    workflow_run_id UUID NOT NULL REFERENCES workflow_runs(id),
+    step_key VARCHAR(100) NOT NULL,
+    step_type VARCHAR(50) NOT NULL,
+    status VARCHAR(30) NOT NULL,
+    input JSONB,
+    output JSONB,
+    error_message TEXT,
+    started_at TIMESTAMPTZ,
+    completed_at TIMESTAMPTZ
+);
+
+
+5. API Design
+5.1. API conventions
+Base URL:
+https://infrapilot.internal/api/v1
+
+
+Quy ước:
+- REST API.
+- JSON request/response.
+- JWT access token.
+- Refresh token rotation.
+- UUID cho resource ID.
+- Pagination bằng cursor hoặc limit/offset.
+- API versioning /api/v1.
+- OpenAPI 3.1.
+- WebSocket hoặc Server-Sent Events cho live updates.
+5.2. API endpoints
+Authentication & Team
+Method	Endpoint	Chức năng
+POST	/auth/login	Login
+POST	/auth/refresh	Refresh token
+POST	/auth/logout	Logout
+POST	/auth/mfa/setup	Setup 2FA
+POST	/auth/mfa/verify	Verify 2FA
+GET	/users/me	User profile
+GET	/organizations	Organization list
+GET	/organizations/{id}/members	Team members
+POST	/organizations/{id}/members	Invite member
+Server Management
+Method	Endpoint	Chức năng
+GET	/servers	Danh sách server
+POST	/servers/registration-tokens	Tạo registration token
+POST	/servers	Đăng ký server
+GET	/servers/{id}	Chi tiết server
+GET	/servers/{id}/metrics	Metrics
+GET	/servers/{id}/services	System services
+POST	/servers/{id}/services/{name}/start	Start service
+POST	/servers/{id}/services/{name}/stop	Stop service
+POST	/servers/{id}/services/{name}/restart	Restart service
+GET	/servers/{id}/processes	Processes
+GET	/servers/{id}/containers	Docker containers
+GET	/servers/{id}/ports	Listening ports
+GET	/servers/{id}/firewall/rules	Firewall rules
+Application Deployment
+Method	Endpoint	Chức năng
+GET	/applications	Application list
+POST	/applications	Create application
+POST	/applications/{id}/deployments	Deploy
+GET	/deployments/{id}	Deployment detail
+GET	/deployments/{id}/logs	Deployment logs
+POST	/deployments/{id}/rollback	Rollback
+POST	/applications/{id}/environments	Create environment
+PUT	/environments/{id}/variables	Update variables
+POST	/applications/{id}/github/connect	Connect GitHub
+Monitoring & Logging
+Method	Endpoint	Chức năng
+GET	/monitors	Monitor list
+POST	/monitors	Create monitor
+GET	/monitors/{id}/history	Check history
+GET	/incidents	Incident list
+POST	/incidents	Create incident
+GET	/logs/search	Search logs
+GET	/status-pages	Status pages
+POST	/maintenance-windows	Schedule maintenance
+Backup & Workflow
+Method	Endpoint	Chức năng
+GET	/backup-policies	Backup policies
+POST	/backup-policies	Create policy
+POST	/backups/{id}/restore	Restore
+GET	/workflows	Workflow list
+POST	/workflows	Create workflow
+POST	/workflows/{id}/run	Run workflow
+GET	/workflow-runs/{id}	Run details
+5.3. Agent API
+Agent nên có một API riêng biệt, không dùng chung authentication với Dashboard.
+POST /agent/v1/register
+POST /agent/v1/heartbeat
+POST /agent/v1/metrics
+POST /agent/v1/inventory
+GET  /agent/v1/jobs/poll
+POST /agent/v1/jobs/{id}/ack
+POST /agent/v1/jobs/{id}/result
+POST /agent/v1/logs/batch
+
+
+Các endpoint này yêu cầu mTLS và kiểm tra quyền của certificate tương ứng với server.
+5.4. Ví dụ API response
+{
+  "id": "server-uuid",
+  "name": "production-vps-01",
+  "status": "online",
+  "os": {
+    "name": "Ubuntu",
+    "version": "24.04",
+    "architecture": "amd64"
+  },
+  "metrics": {
+    "cpu_usage": 35.5,
+    "memory": {
+      "used": 4294967296,
+      "total": 8589934592,
+      "usage_percent": 50
+    },
+    "disk": {
+      "used": 53687091200,
+      "total": 107374182400,
+      "usage_percent": 50
+    }
+  }
+}
+
+
+6. Go Agent – Thành phần quan trọng nhất
+Go Agent là phần mềm cài đặt trên từng VPS/server. Đây là cầu nối giữa Control Plane và hệ điều hành.
+6.1. Agent architecture
+InfraPilot Agent
+
+Single Go binary · systemd service
+
+System Collector
+
+CPU, RAM, Disk, Network
+
+
+Process Manager
+
+Process inventory
+
+
+Service Manager
+
+systemd services
+
+
+Docker Manager
+
+Containers, images
+
+
+Firewall Manager
+
+UFW / firewalld
+
+
+Job Executor
+
+Allowlisted operations
+
+
+Log Collector
+
+journald / Docker logs
+
+
+Transport Client
+
+mTLS communication
+
+
+
+Linux OS
+
+systemd · Docker Engine · UFW / firewalld
+
+
+6.2. Agent technology
+Function	Go library / mechanism
+CPU / RAM	gopsutil/v4
+Disk	gopsutil/v4
+Network	gopsutil/v4
+Processes	gopsutil/v4
+Docker	Docker Engine SDK
+systemd	systemctl qua allowlist hoặc D-Bus
+Firewall	UFW / firewalld adapters
+Communication	Go net/http + mTLS
+Configuration	YAML
+Logging	slog
+6.3. Metrics Collector – Code mẫu
+Cài dependency:
+go get github.com/shirou/gopsutil/v4
+
+
+agent/internal/collector/metrics.go:
+
+package collector
+
+import (
+    "context"
+    "time"
+
+    "github.com/shirou/gopsutil/v4/cpu"
+    "github.com/shirou/gopsutil/v4/disk"
+    "github.com/shirou/gopsutil/v4/mem"
+)
+
+type Metrics struct {
+    CPUUsage    float64 `json:"cpu_usage"`
+    MemoryUsed  uint64  `json:"memory_used"`
+    MemoryTotal uint64  `json:"memory_total"`
+    DiskUsed    uint64  `json:"disk_used"`
+    DiskTotal   uint64  `json:"disk_total"`
+    CollectedAt time.Time `json:"collected_at"`
+}
+
+func Collect(ctx context.Context) (*Metrics, error) {
+    cpuUsage, err := cpu.PercentWithContext(
+        ctx, time.Second, false,
+    )
+    if err != nil {
+        return nil, err
+    }
+
+    memory, err := mem.VirtualMemoryWithContext(ctx)
+    if err != nil {
+        return nil, err
+    }
+
+    root, err := disk.UsageWithContext(ctx, "/")
+    if err != nil {
+        return nil, err
+    }
+
+    var cpuPercent float64
+    if len(cpuUsage) > 0 {
+        cpuPercent = cpuUsage[0]
+    }
+
+    return &Metrics{
+        CPUUsage:    cpuPercent,
+        MemoryUsed:  memory.Used,
+        MemoryTotal: memory.Total,
+        DiskUsed:    root.Used,
+        DiskTotal:   root.Total,
+        CollectedAt: time.Now().UTC(),
+    }, nil
+}
+
+
+
+Đây là collector cơ bản. Production cần thêm context timeout, xử lý filesystem mount, nhiều disk, CPU sampling và giới hạn thời gian thu thập.
+6.4. Service Manager
+Agent cần hỗ trợ:
+- List services.
+- Get service status.
+- Start.
+- Stop.
+- Restart.
+- Enable/Disable.
+- Kiểm tra service sau thao tác.
+Ví dụ:
+
+package systemd
+
+import (
+    "context"
+    "fmt"
+    "os/exec"
+    "regexp"
+)
+
+var validUnit = regexp.MustCompile(
+    `^[a-zA-Z0-9_.@:-]+\.service$`,
+)
+
+type Manager struct{}
+
+func (m *Manager) Run(
+    ctx context.Context,
+    unit string,
+    action string,
+) error {
+    if !validUnit.MatchString(unit) {
+        return fmt.Errorf("invalid service unit")
+    }
+
+    allowed := map[string]bool{
+        "start":   true,
+        "stop":    true,
+        "restart": true,
+    }
+
+    if !allowed[action] {
+        return fmt.Errorf("unsupported action")
+    }
+
+    cmd := exec.CommandContext(
+        ctx,
+        "systemctl",
+        action,
+        "--",
+        unit,
+    )
+
+    output, err := cmd.CombinedOutput()
+    if err != nil {
+        return fmt.Errorf(
+            "systemctl failed: %s: %w",
+            string(output), err,
+        )
+    }
+
+    return nil
+}
+
+
+
+Không nhận command tùy ý từ Dashboard. Chỉ nhận operation được đăng ký trước trong Agent.
+6.5. Docker Manager
+Sử dụng Docker Engine SDK thay vì tự gọi Docker CLI cho các thao tác quản lý container.
+
+Các tính năng:
+- List containers.
+- Inspect container.
+- Start / Stop / Restart.
+- Container logs.
+- List images.
+- Pull image.
+- Create container.
+- Remove container.
+- Deploy Compose stack.
+Ví dụ:
+
+package docker
+
+import (
+    "context"
+
+    "github.com/docker/docker/api/types/container"
+    "github.com/docker/docker/client"
+)
+
+type Manager struct {
+    Client *client.Client
+}
+
+func NewManager() (*Manager, error) {
+    cli, err := client.NewClientWithOpts(
+        client.FromEnv,
+        client.WithAPIVersionNegotiation(),
+    )
+    if err != nil {
+        return nil, err
+    }
+
+    return &Manager{Client: cli}, nil
+}
+
+func (m *Manager) ListContainers(
+    ctx context.Context,
+) ([]container.Summary, error) {
+    return m.Client.ContainerList(
+        ctx,
+        container.ListOptions{All: true},
+    )
+}
+
+func (m *Manager) Restart(
+    ctx context.Context,
+    id string,
+) error {
+    return m.Client.ContainerRestart(
+        ctx,
+        id,
+        container.StopOptions{},
+    )
+}
+
+
+
+6.6. Job Executor
+Đây là một trong những module cần thiết kế kỹ nhất.
+
+Agent chỉ được thực thi những loại job đã đăng ký.
+
+Ví dụ:
+REGISTERED JOBS
+
+system.service.start
+system.service.stop
+system.service.restart
+system.service.status
+
+docker.container.list
+docker.container.start
+docker.container.stop
+docker.container.restart
+docker.compose.deploy
+
+firewall.rules.list
+firewall.rule.add
+firewall.rule.remove
+
+deployment.run
+backup.create
+backup.restore
+
+
+Code mẫu:
+
+package executor
+
+import (
+    "context"
+    "errors"
+)
+
+type Job struct {
+    ID      string         `json:"id"`
+    Type    string         `json:"type"`
+    Payload map[string]any `json:"payload"`
+}
+
+type Handler func(
+    context.Context,
+    Job,
+) (any, error)
+
+type Registry struct {
+    handlers map[string]Handler
+}
+
+func NewRegistry() *Registry {
+    return &Registry{
+        handlers: make(map[string]Handler),
+    }
+}
+
+func (r *Registry) Register(
+    name string,
+    handler Handler,
+) {
+    r.handlers[name] = handler
+}
+
+func (r *Registry) Execute(
+    ctx context.Context,
+    job Job,
+) (any, error) {
+    handler, ok := r.handlers[job.Type]
+    if !ok {
+        return nil, errors.New("unsupported job type")
+    }
+
+    return handler(ctx, job)
+}
+
+
+
+Cần bổ sung trong bản production:
+- Job schema validation.
+- Timeout.
+- Idempotency.
+- Job lease.
+- Retry policy.
+- Audit.
+- Cancellation.
+- Output size limit.
+- Per-job permission checks.
+6.7. Agent communication
+Agent communication flow
+1. Agent kết nối đến Control Plane bằng mTLS.
+2. Agent gửi heartbeat và metrics.
+3. Control Plane xác định server đang online.
+4. Agent polling để lấy job.
+5. Agent ACK và thực thi job.
+6. Agent gửi kết quả và logs.
+7. Control Plane cập nhật trạng thái job.
+
+Mô hình này có ưu điểm là không cần mở inbound port trên VPS. Agent chỉ cần outbound HTTPS đến Control Plane.
+
+Job state machine:
+PENDING
+   |
+   v
+QUEUED
+   |
+   v
+LEASED
+   |
+   v
+RUNNING
+   |
+   +------> SUCCEEDED
+   |
+   +------> FAILED
+   |
+   +------> CANCELLED
+
+
+Job phải có lease_expires_at, attempt_count, max_attempts và idempotency_key. Nếu Agent bị mất kết nối giữa chừng, Worker có thể cấp lại job sau khi lease hết hạn. Không nên mặc định mọi job đều có thể retry an toàn.
+6.8. Agent installation
+Ví dụ cài đặt trên Ubuntu/RHEL:
+curl -fsSL https://infrapilot.internal/install.sh \
+  -o install.sh
+
+sudo bash install.sh \
+  --token REGISTRATION_TOKEN
+
+
+Script cần:
+1. Kiểm tra OS và architecture.
+2. Tải binary Agent.
+3. Kiểm tra checksum hoặc chữ ký.
+4. Gọi API registration.
+5. Nhận certificate.
+6. Lưu cấu hình và private key với quyền hạn phù hợp.
+7. Tạo systemd service.
+8. Khởi động Agent.
+Ví dụ systemd:
+[Unit]
+Description=InfraPilot Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/infrapilot-agent
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+
+
+Agent cần quyền quản trị để thực hiện một số thao tác hệ thống. Vì vậy, không nên cấp quyền root cho toàn bộ operation một cách không kiểm soát. Về lâu dài có thể tách privileged helper với giao diện IPC giới hạn.
+7. Application Deployment Architecture
+7.1. Các phương thức deploy
+MVP hỗ trợ bốn phương thức:
+
+
+GitHub Repository
+
+Clone source, build và deploy theo branch/commit.
+
+
+
+
+ZIP Upload
+
+Upload source code và tạo deployment artifact.
+
+
+
+
+Docker Image
+
+Pull image và chạy container.
+
+
+
+
+Docker Compose
+
+Deploy nhiều container trong một application stack.
+
+
+
+7.2. Deployment workflow
+User / GitHub Webhook
+        |
+        v
+Deployment API
+        |
+        v
+Validate Request
+        |
+        v
+Create Deployment Job
+        |
+        v
+Worker
+        |
+        +----> Fetch Source
+        |
+        +----> Validate Dockerfile / Compose
+        |
+        +----> Build Image
+        |
+        +----> Push to Registry (optional)
+        |
+        v
+Agent on Target Server
+        |
+        +----> Pull Image
+        |
+        +----> Create / Update Container
+        |
+        +----> Configure Network
+        |
+        v
+Health Check
+        |
+        +----> SUCCESS
+        |
+        +----> FAILED -> Rollback
+
+
+7.3. GitHub integration
+Sử dụng GitHub App thay vì yêu cầu người dùng cung cấp Personal Access Token.
+
+Workflow:
+1. Administrator cài GitHub App.
+2. InfraPilot nhận installation ID.
+3. User chọn repository.
+4. User chọn branch.
+5. InfraPilot đăng ký webhook.
+6. GitHub gửi sự kiện push.
+7. API xác thực webhook signature.
+8. Tạo deployment job.
+9. Worker build và deploy.
+Webhook endpoint:
+POST /api/v1/webhooks/github
+
+
+Cần hỗ trợ:
+- push
+- pull_request
+- installation
+- installation_repositories
+Không nên chỉ tin vào payload webhook. Phải xác thực HMAC signature, kiểm tra repository đã được kết nối và chống xử lý trùng event.
+7.4. Deployment bằng Docker Compose
+Ví dụ application:
+services:
+  app:
+    image: registry.internal/my-app:${APP_VERSION}
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+
+InfraPilot nên tự quản lý:
+/opt/infrapilot/
+    |
+    +-- applications/
+    |     |
+    |     +-- app-001/
+    |     |     +-- releases/
+    |     |     +-- current/
+    |     |     +-- compose.yaml
+    |     |     +-- .env
+    |     |
+    |     +-- app-002/
+    |
+    +-- backups/
+    |
+    +-- logs/
+
+
+Mỗi deployment tạo một release directory độc lập. Khi deployment thành công, cập nhật phiên bản đang chạy; nếu thất bại, có thể quay về release trước.
+7.5. Environment Variables và Secrets
+Cần phân biệt:
+Loại	Ví dụ	Xử lý
+Environment	APP_PORT=3000	Có thể hiển thị
+Secret	DB_PASSWORD=...	Mã hóa, không hiển thị lại
+Build variable	NODE_ENV=production	Dùng trong build
+Runtime secret	JWT_SECRET=...	Chỉ cấp khi container chạy
+Không truyền secrets trong URL, query string hoặc logs. Agent chỉ nhận secret cần thiết cho deployment cụ thể và phải giới hạn thời gian tồn tại của dữ liệu nhạy cảm trong memory/file.
+7.6. Domain và HTTPS
+Có thể tích hợp Caddy hoặc Traefik.
+
+Ví dụ:
+app.internal.example.com
+             |
+             v
+          Caddy
+             |
+             v
+       127.0.0.1:3000
+             |
+             v
+       Application
+
+
+MVP nên hỗ trợ:
+- Add domain.
+- Validate domain ownership.
+- Map domain với application.
+- Reverse proxy.
+- Let's Encrypt HTTPS.
+- Renew certificate.
+- Remove domain.
+Để cấu hình DNS tự động, cần tích hợp DNS provider. Không thể tự động tạo DNS record chỉ bằng cách có domain.
+7.7. Staging và Pull Request Preview
+Cấu trúc:
+Application: payment-api
+    |
+    +-- Production
+    |     +-- payment.example.com
+    |
+    +-- Staging
+    |     +-- staging-payment.example.com
+    |
+    +-- Preview
+          +-- pr-101.preview.example.com
+          +-- pr-102.preview.example.com
+
+
+Mỗi preview environment cần:
+- Deployment ID riêng.
+- Container hoặc Compose project riêng.
+- Environment variables riêng.
+- Domain riêng.
+- TTL.
+- Cleanup khi PR được đóng hoặc merge.
+Đối với MVP, nên dùng Docker Compose project name riêng để cách ly các preview stack.
+
+Rủi ro quan trọng: Source code, Dockerfile và Compose file đều là dữ liệu không đáng tin cậy. Build phải chạy trong môi trường sandbox với CPU, RAM, disk, timeout và network restrictions. Không cho người dùng upload Compose file tùy ý rồi thực thi trực tiếp với quyền root trên server.
+8. Monitoring & Logging
+8.1. Monitoring architecture
+Managed Server
+     |
+     +---- Agent Metrics
+     |
+     +---- HTTP Monitor
+     |
+     +---- TCP Monitor
+     |
+     v
+InfraPilot Monitoring
+     |
+     +---- PostgreSQL
+     |
+     +---- Redis Queue
+     |
+     +---- Alert Engine
+     |
+     +---- Dashboard
+
+
+Các loại monitoring:
+Loại	Nội dung
+Server Monitoring	CPU, RAM, Disk, Network
+HTTP Monitoring	Status code, response time
+TCP Monitoring	Kiểm tra port
+Uptime	Availability và downtime
+Application Monitoring	Health endpoint
+Container Monitoring	Container state và restart count
+8.2. HTTP Monitor
+Ví dụ cấu hình:
+{
+  "name": "Payment API",
+  "type": "http",
+  "target": "https://api.example.com/health",
+  "method": "GET",
+  "expected_status": 200,
+  "interval_seconds": 60,
+  "timeout_seconds": 10
+}
+
+
+MVP nên hỗ trợ:
+- HTTP/HTTPS.
+- TCP.
+- DNS lookup.
+- Expected status code.
+- Timeout.
+- Response time.
+- Retry.
+- Alert khi lỗi liên tục.
+Monitor nên chạy từ Worker hoặc các probe riêng biệt, không phụ thuộc vào Agent của server được giám sát. Nếu Agent hoặc chính server bị down thì vẫn phải phát hiện được.
+8.3. Centralized Logging
+Khuyến nghị sử dụng Loki để lưu logs.
+VPS 01 Agent ----\
+VPS 02 Agent -----+----> Log Gateway ----> Loki
+VPS 03 Agent ----/                           |
+                                              v
+                                         Dashboard
+
+
+Log source:
+- systemd journal.
+- Docker container logs.
+- Deployment logs.
+- InfraPilot Agent logs.
+- Workflow logs.
+Ví dụ log:
+{
+  "timestamp": "2026-12-18T10:00:00Z",
+  "server_id": "server-uuid",
+  "application": "payment-api",
+  "level": "error",
+  "message": "Database connection failed"
+}
+
+
+Search hỗ trợ:
+- Server.
+- Application.
+- Environment.
+- Log level.
+- Time range.
+- Keyword.
+- Deployment ID.
+Nên sử dụng Loki API cho truy vấn log, tránh tự xây dựng một hệ thống indexing lớn trong MVP.
+8.4. Incident Management
+Incident lifecycle:
+OPEN
+  |
+  v
+ACKNOWLEDGED
+  |
+  v
+RESOLVED
+
+
+Tính năng:
+- Tự động tạo incident khi monitor thất bại.
+- Gửi email hoặc Slack/Teams notification.
+- Acknowledge incident.
+- Assign người xử lý.
+- Ghi chú và timeline.
+- Resolve incident.
+- Maintenance window để tạm suppress alert.
+8.5. Status Page
+Status Page hiển thị:
+InfraPilot Status
+
+Payment API          Operational
+Authentication API   Operational
+Database             Operational
+Web Portal           Degraded Performance
+
+Last updated: 10:00
+
+
+MVP có thể hỗ trợ public status page qua custom route, không cần phát triển hệ thống subscription phức tạp.
+9. Backup & Recovery
+9.1. Backup architecture
+Không nên lưu backup trên cùng server với dữ liệu gốc.
+Source Server
+
+Application · Database · Volumes
+
+Backup Agent Job
+
+Compression + Encryption
+
+Archive · Checksum · Metadata
+
+TLS transfer
+
+External Object Storage
+
+MinIO / S3-compatible storage
+
+
+9.2. Backup types
+Backup	Phương pháp
+Application files	Tar + compression
+PostgreSQL	pg_dump hoặc physical backup
+MySQL	mysqldump hoặc physical backup
+Docker volumes	Snapshot/archive theo quy trình nhất quán
+Configuration	Backup encrypted config
+Full server	Có thể tích hợp snapshot từ VPS provider sau
+Không nên backup database bằng cách copy trực tiếp thư mục data khi database đang chạy. Phải dùng cơ chế backup nhất quán của database engine.
+9.3. Backup schedule
+Ví dụ:
+Daily:
+  02:00 AM
+
+Weekly:
+  Sunday 03:00 AM
+
+Retention:
+  Daily   -> 7 days
+  Weekly  -> 4 weeks
+  Monthly -> 6 months
+
+
+Đây chỉ là policy mặc định để bắt đầu. Cần cho phép thay đổi theo application và loại dữ liệu.
+9.4. Backup job flow
+Scheduler
+    |
+    v
+Create Backup Job
+    |
+    v
+Agent executes backup
+    |
+    v
+Compress data
+    |
+    v
+Encrypt archive
+    |
+    v
+Upload to object storage
+    |
+    v
+Verify checksum
+    |
+    v
+Mark backup as completed
+
+
+Backup phải có metadata:
+{
+  "backup_id": "backup-uuid",
+  "server_id": "server-uuid",
+  "application_id": "app-uuid",
+  "type": "database",
+  "size": 102400000,
+  "checksum": "sha256:...",
+  "storage_location": "s3://backups/app-001/backup.tar.gz",
+  "status": "completed"
+}
+
+
+9.5. Recovery
+Cần có hai chức năng:
+- Restore backup về server ban đầu.
+- Restore backup sang server khác.
+Quan trọng nhất là kiểm tra khả năng restore. Backup thành công không đồng nghĩa với việc dữ liệu có thể phục hồi.
+
+MVP nên có chức năng test restore vào một môi trường tạm thời và ghi nhận kết quả.
+10. Workflow Automation Engine
+Đây là module giúp InfraPilot trở thành một nền tảng quản trị tự động thay vì chỉ là dashboard quản lý server.
+10.1. Workflow architecture
+Trigger
+   |
+   v
+Workflow Engine
+   |
+   v
+Step Scheduler
+   |
+   +----> Deploy
+   |
+   +----> Health Check
+   |
+   +----> Backup
+   |
+   +----> Restart Service
+   |
+   +----> Notification
+   |
+   v
+Workflow Result
+
+
+10.2. Workflow triggers
+Trigger	Ví dụ
+GitHub Push	Deploy khi có commit mới
+Pull Request	Tạo preview environment
+Schedule	Backup mỗi ngày
+Monitoring Alert	Restart service khi phù hợp
+Manual	Người dùng chạy workflow
+Deployment Event	Kiểm tra health sau deploy
+10.3. Workflow steps
+MVP nên hỗ trợ các loại step có giới hạn:
+deployment.deploy
+deployment.health_check
+
+server.service.restart
+server.service.status
+
+docker.container.restart
+
+backup.create
+backup.verify
+
+notification.email
+notification.webhook
+
+workflow.delay
+workflow.condition
+
+
+Không nên đưa arbitrary shell command vào workflow ngay từ đầu.
+10.4. Workflow JSON example
+Ví dụ workflow tự động deploy và kiểm tra sau deploy:
+
+{
+  "name": "Deploy Payment API",
+  "trigger": {
+    "type": "github.push",
+    "branch": "main"
+  },
+  "steps": [
+    {
+      "id": "deploy",
+      "type": "deployment.deploy",
+      "config": {
+        "application_id": "payment-api",
+        "environment": "production"
+      }
+    },
+    {
+      "id": "health-check",
+      "type": "deployment.health_check",
+      "depends_on": ["deploy"],
+      "config": {
+        "url": "https://api.example.com/health",
+        "expected_status": 200,
+        "retries": 5
+      }
+    },
+    {
+      "id": "notify",
+      "type": "notification.email",
+      "depends_on": ["health-check"],
+      "config": {
+        "on": "success"
+      }
+    }
+  ]
+}
+
+
+
+10.5. Workflow execution model
+MVP có thể dùng DAG đơn giản:
+- Mỗi step có ID.
+- Step có thể phụ thuộc vào nhiều step trước đó.
+- Các step độc lập có thể chạy song song.
+- Có retry policy.
+- Có timeout.
+- Có condition.
+- Có cancellation.
+- Có workflow run history.
+Trạng thái:
+PENDING
+RUNNING
+SUCCEEDED
+FAILED
+CANCELLED
+SKIPPED
+
+
+Không nên xây workflow engine giống Airflow hoặc Temporal ngay lập tức. Tuy nhiên, nếu sau này có workflow dài, nhiều retry, nhiều bước chờ hoặc cần durable execution mạnh, nên đánh giá Temporal thay vì tự mở rộng một engine đơn giản quá xa.
+11. Team & Security
+Đây là module cần thiết kế từ đầu vì InfraPilot có khả năng thực hiện các thao tác có quyền cao trên server.
+11.1. RBAC
+MVP hỗ trợ ba role mặc định:
+Permission	Owner/Admin	Member	Viewer
+View server	Yes	Yes	Yes
+View metrics/logs	Yes	Yes	Yes
+Start/Stop service	Yes	Yes	No
+Deploy application	Yes	Yes	No
+Manage backup	Yes	Yes	No
+Manage users	Yes	No	No
+Manage security	Yes	No	No
+Delete server	Yes	No	No
+Nên dùng permission code thay vì hardcode tên role.
+
+Ví dụ:
+server.read
+server.update
+server.service.start
+server.service.stop
+server.service.restart
+
+deployment.read
+deployment.create
+deployment.rollback
+
+backup.read
+backup.create
+backup.restore
+
+workflow.read
+workflow.create
+workflow.run
+
+team.read
+team.manage
+
+security.manage
+audit.read
+
+
+11.2. Authentication
+MVP:
+- Email/password.
+- Google OAuth Sign-in.
+- TOTP 2FA.
+- JWT access token.
+- Refresh token rotation.
+- Password reset.
+- Session revocation.
+Giai đoạn tiếp theo:
+- SAML SSO.
+- OIDC SSO nâng cao.
+- SCIM provisioning.
+- Enterprise identity provider.
+Google Sign-in có thể triển khai bằng OIDC ngay trong MVP. Tuy nhiên, cần giới hạn domain được phép đăng nhập nếu đây là dashboard nội bộ.
+11.3. mTLS giữa Agent và Control Plane
+Mỗi Agent cần certificate riêng.
+Control Plane
+    |
+    +-- Certificate Authority
+             |
+             +-- VPS 01 Certificate
+             |
+             +-- VPS 02 Certificate
+             |
+             +-- VPS 03 Certificate
+
+
+Lợi ích:
+- Xác thực Agent.
+- Không phụ thuộc API key tĩnh.
+- Có thể revoke certificate.
+- Hạn chế Agent giả mạo.
+- Gắn identity với server.
+Registration token chỉ được sử dụng một lần, có TTL ngắn. Sau khi đăng ký, Agent nhận certificate và token không còn giá trị.
+11.4. Firewall Management
+MVP nên hỗ trợ:
+- List rules.
+- Add rule.
+- Remove rule.
+- List listening ports.
+- Detect public ports.
+- Check firewall status.
+Nên triển khai adapter riêng:
+Firewall Manager
+      |
+      +---- UFW Adapter
+      |
+      +---- Firewalld Adapter
+      |
+      +---- nftables Adapter (later)
+
+
+Không nên cho phép tùy ý sửa toàn bộ firewall configuration. Đặc biệt cần tránh việc người dùng tự khóa cổng SSH đang sử dụng.
+
+Mọi thao tác thay đổi firewall cần:
+1. Validate rule.
+2. Kiểm tra SSH management access.
+3. Có timeout hoặc cơ chế rollback.
+4. Ghi audit.
+5. Có thể yêu cầu confirmation.
+11.5. Audit Trail
+Ghi lại các thao tác:
+User: admin@company.com
+Action: server.service.restart
+Resource: production-vps-01
+Timestamp: 2026-12-18 10:00:00
+Result: SUCCESS
+IP: 10.0.0.10
+
+
+Không ghi:
+- Password.
+- Private key.
+- Access token.
+- Refresh token.
+- Secret values.
+- Sensitive request body.
+Audit logs cần chống sửa đổi từ tài khoản thông thường và có retention policy.
+11.6. Các security requirements bắt buộc
+Rủi ro	Biện pháp
+Agent giả mạo	mTLS
+Replay request	Timestamp, nonce, idempotency
+Unauthorized operation	RBAC
+Arbitrary command execution	Allowlist job registry
+Secret exposure	Encryption + redaction
+Docker socket abuse	Không mount vào Control Plane
+Malicious Compose	Validate + isolated deployment
+Webhook giả mạo	HMAC signature
+Cross-tenant access	Organization scope
+Backup bị lộ	Encryption at rest
+SSRF	Egress allowlist và chặn private metadata endpoints
+Agent bị chiếm quyền	Certificate revocation
+Một lưu ý quan trọng: Docker socket gần như tương đương quyền root trên host. Vì vậy, chỉ Agent trên managed server mới được tiếp cận Docker socket, và Agent phải có cơ chế kiểm soát job chặt chẽ.
+12. Docker & Deployment Infrastructure
+12.1. InfraPilot deployment topology
+InfraPilot Host
+Caddy
+
+HTTPS / Reverse Proxy
+
+API
+
+Go Control Plane
+
+
+Worker
+
+Background Jobs
+
+
+Dashboard
+
+Next.js
+
+
+Redis
+
+Queue
+
+
+PostgreSQL
+
+Database
+
+
+MinIO
+
+Object Storage
+
+
+
+Loki
+
+Centralized logs
+
+
+12.2. Docker Compose
+Ví dụ Compose khởi đầu:
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deployments/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+      - dashboard
+
+  api:
+    build:
+      context: .
+      dockerfile: deployments/docker/api.Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: redis://redis:6379
+      STORAGE_ENDPOINT: http://minio:9000
+    depends_on:
+      - postgres
+      - redis
+
+  worker:
+    build:
+      context: .
+      dockerfile: deployments/docker/worker.Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: redis://redis:6379
+      STORAGE_ENDPOINT: http://minio:9000
+    depends_on:
+      - postgres
+      - redis
+
+  dashboard:
+    build:
+      context: ./apps/dashboard
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://api:8080
+    depends_on:
+      - api
+
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: infrapilot
+      POSTGRES_USER: infrapilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD}
+    volumes:
+      - minio_data:/data
+
+  loki:
+    image: grafana/loki:3.5.0
+    command: -config.file=/etc/loki/local-config.yaml
+    restart: unless-stopped
+    volumes:
+      - loki_data:/loki
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  loki_data:
+  caddy_data:
+  caddy_config:
+
+
+
+Đây là Compose skeleton, chưa phải cấu hình production hoàn chỉnh. Cần bổ sung:
+- Pin image version hoặc digest đã kiểm thử.
+- Health checks.
+- Internal networks.
+- Non-root container users khi khả thi.
+- Resource limits.
+- Secrets management.
+- Backup PostgreSQL và MinIO.
+- Loki configuration và retention.
+- Cấu hình Caddy thật.
+- Không public port PostgreSQL, Redis và MinIO API.
+- Migration job chạy có kiểm soát trước khi API phục vụ traffic.
+12.3. Dockerfile cho Go API
+
+FROM golang:1.25-alpine AS builder
+
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux \
+    go build -trimpath \
+    -ldflags="-s -w" \
+    -o /out/infrapilot-api \
+    ./apps/api
+
+FROM gcr.io/distroless/static-debian12:nonroot
+
+COPY --from=builder \
+    /out/infrapilot-api \
+    /infrapilot-api
+
+EXPOSE 8080
+
+ENTRYPOINT ["/infrapilot-api"]
+
+
+
+Phiên bản Go trong Dockerfile cần được đồng bộ với go.mod và phiên bản toolchain mà team đã kiểm thử.
+13. Deployment và Data Flow chi tiết
+13.1. Server registration
+1. Administrator tạo server registration token
+   
+   API sinh token ngẫu nhiên, chỉ lưu hash và đặt TTL.
+2. Cài Agent trên VPS
+   
+   Agent nhận token thông qua installer.
+3. Agent gọi registration API
+   
+   Gửi token và server inventory ban đầu.
+4. Control Plane xác thực
+   
+   Kiểm tra token, hết hạn, trạng thái và số lần sử dụng.
+5. Cấp certificate
+   
+   Agent nhận certificate riêng và cấu hình mTLS.
+6. Heartbeat
+   
+   Agent gửi trạng thái định kỳ.
+7. Dashboard hiển thị server
+   
+   Server chuyển sang trạng thái online.
+13.2. Deployment data flow
+GitHub Push
+    |
+    v
+Webhook Handler
+    |
+    v
+Verify Signature
+    |
+    v
+Resolve Application
+    |
+    v
+Create Deployment Record
+    |
+    v
+Enqueue Job
+    |
+    v
+Worker
+    |
+    v
+Build & Validate
+    |
+    v
+Agent
+    |
+    v
+Deploy Application
+    |
+    v
+HTTP Health Check
+    |
+    +---- SUCCESS
+    |
+    +---- FAILURE
+             |
+             v
+          Rollback
+             |
+             v
+        Send Alert
+
+
+13.3. Reliable job processing
+MVP nên dùng PostgreSQL làm nguồn dữ liệu chính của job và Redis làm cơ chế đánh thức Worker.
+
+Một số nguyên tắc:
+- Job được ghi vào database trước khi enqueue.
+- Có transactional outbox để tránh tình trạng database đã commit nhưng message chưa được gửi.
+- Worker claim job bằng transaction hoặc atomic update.
+- Job có lease để xử lý Worker crash.
+- Agent ACK job trước khi thực thi.
+- Job result được ghi nhận theo job_id.
+- Dùng idempotency key để tránh thao tác lặp.
+- Retry chỉ với operation được đánh dấu retry-safe.
+14. Frontend Dashboard Design
+MVP nên có các màn hình sau:
+InfraPilot Dashboard
+OVERVIEW
+12
+Servers
+
+18
+Apps
+
+96.8%
+Uptime
+
+0
+Incidents
+
+
+
+Main navigation
+Overview
+
+Servers
+
+Applications
+
+Monitoring
+
+Logs
+
+Backups
+
+Workflows
+
+Team & Access
+
+Settings
+
+
+14.1. Dashboard pages
+Page	Thành phần
+Overview	Server summary, CPU/RAM, application status, incidents
+Servers	Server list, online/offline
+Server Detail	Metrics, services, processes, containers, ports
+Applications	Application list
+Application Detail	Environments, deployments, logs
+Deployments	Deployment history, rollback
+Monitoring	HTTP/TCP monitors, uptime
+Logs	Centralized log search
+Backups	Backup policies, history, restore
+Workflows	Workflow list, execution history
+Incidents	Incident management
+Team	Members, roles, invitations
+Audit	User actions
+Settings	Security, integrations, domains
+14.2. Server detail layout
+Server: production-vps-01
+
+Status: ONLINE
+
+CPU       35%
+RAM       50%
+Disk      72%
+
+Tabs:
+  Overview
+  Metrics
+  Services
+  Processes
+  Containers
+  Network
+  Firewall
+  Logs
+  Settings
+
+
+14.3. Real-time updates
+Không nên polling liên tục tất cả dữ liệu.
+
+Đề xuất:
+- Metrics: refresh 10–30 giây.
+- Server status: WebSocket/SSE.
+- Deployment logs: SSE.
+- Workflow status: SSE.
+- Historical metrics: REST API.
+15. Testing Strategy
+Đây là phần không nên bỏ qua vì InfraPilot có thể tác động trực tiếp đến server production.
+Test	Nội dung
+Unit Test	Business logic
+Integration Test	PostgreSQL, Redis, MinIO
+Agent Test	Collector, Docker, systemd
+API Test	REST endpoints
+Security Test	RBAC, mTLS, webhook
+Deployment Test	Build, deploy, rollback
+Backup Test	Backup và restore
+Failure Test	Agent disconnect, Worker crash
+Load Test	Metrics ingestion, log ingestion
+E2E Test	Toàn bộ lifecycle
+Các kịch bản acceptance quan trọng:
+1. Đăng ký thành công một Ubuntu server.
+2. Agent tự reconnect sau khi mạng bị ngắt.
+3. Dashboard hiển thị CPU/RAM/Disk.
+4. Restart một service và nhận được kết quả.
+5. Deploy ứng dụng từ GitHub.
+6. Deploy Docker Compose.
+7. Deploy thất bại thì không làm mất release đang hoạt động.
+8. GitHub push tự động trigger deployment.
+9. HTTP monitor phát hiện website down.
+10. Tìm được lỗi trong centralized logs.
+11. Backup được database sang object storage bên ngoài.
+12. Restore backup thành công.
+13. Member không thể thực hiện thao tác của Admin.
+14. Audit ghi nhận thao tác quản trị.
+16. Roadmap triển khai MVP
+Tôi đề xuất kế hoạch 8 tuần, với điều kiện có thể tập trung phát triển và không phải tích hợp quá nhiều hệ thống legacy.
+8-week implementation roadmap
+1. Week 1 – Foundation
+   - Monorepo.
+   - Go API.
+   - PostgreSQL.
+   - Redis.
+   - Authentication.
+   - Organization & RBAC.
+   - Docker Compose.
+2. Week 2 – Server Agent
+   - Agent registration.
+   - mTLS.
+   - Heartbeat.
+   - CPU/RAM/Disk.
+   - Inventory.
+   - systemd services.
+3. Week 3 – Server Management
+   - Processes.
+   - Docker containers.
+   - Service operations.
+   - Listening ports.
+   - Firewall read-only inventory.
+   - Dashboard server detail.
+4. Week 4 – Application Deployment
+   - GitHub integration.
+   - ZIP upload.
+   - Docker image.
+   - Docker Compose.
+   - Environment variables.
+   - Deployment logs.
+5. Week 5 – Monitoring & Logging
+   - HTTP monitor.
+   - TCP monitor.
+   - Uptime.
+   - Centralized logs.
+   - Incident.
+   - Notification.
+6. Week 6 – Backup & Recovery
+   - Backup policy.
+   - Daily/Weekly scheduler.
+   - External storage.
+   - Encryption.
+   - Restore.
+   - Restore validation.
+7. Week 7 – Workflow Automation
+   - Workflow schema.
+   - Workflow engine.
+   - GitHub push trigger.
+   - Post-deploy health check.
+   - Automatic notifications.
+8. Week 8 – Security & Hardening
+   - Google OAuth.
+   - TOTP 2FA.
+   - Audit trail.
+   - Firewall operations.
+   - Security testing.
+   - End-to-end testing.
+   - Internal release.
+
+Các tính năng nên chuyển sang phiên bản tiếp theo: SAML SSO, SCIM, custom role builder nâng cao, PR Preview tự động hoàn chỉnh, blue-green deployment, advanced network monitoring.
+17. Thứ tự ưu tiên phát triển
+Không nên phát triển theo thứ tự danh sách tính năng. Nên phát triển theo dependency.
+Dependency roadmap
+Phase 1 – Foundation
+
+Auth · RBAC · Database · API · Queue
+
+Phase 2 – Agent Platform
+
+Registration · mTLS · Heartbeat · Metrics · Job Executor
+
+Phase 3 – Server Management
+
+Services · Processes · Docker · Firewall · Ports
+
+Phase 4 – Deployment
+
+GitHub · ZIP · Docker · Compose · Domain · HTTPS
+
+Phase 5 – Operations
+
+Monitoring · Logs · Backup · Workflow · Incident
+
+Phase 6 – Internal Release
+
+Security · Testing · Observability · Documentation
+
+
+18. Những quyết định kiến trúc cần chốt trước khi code
+Hạng mục	Quyết định đề xuất
+Backend	Go Modular Monolith
+Frontend	Next.js + TypeScript
+Database	PostgreSQL
+Queue	Redis + DB-backed job records
+Agent communication	Outbound mTLS
+Agent deployment	Single Go binary + systemd
+Container management	Docker Engine SDK
+Application runtime	Docker Compose
+Reverse proxy	Caddy
+Logs	Loki
+Metrics	PostgreSQL MVP, có thể mở rộng Prometheus/TimescaleDB
+Backup	S3-compatible storage
+Authentication	JWT + Google OAuth + TOTP
+Authorization	RBAC
+Workflow	Custom DAG engine đơn giản
+Deployment	GitHub + ZIP + Docker
+Infrastructure	Docker Compose
+18.1. Những gì không nên tự xây dựng trong MVP
+Để giảm thời gian phát triển và hạn chế rủi ro, nên tích hợp các thành phần đã trưởng thành:
+Không nên tự xây	Nên sử dụng
+Docker runtime	Docker Engine
+Reverse proxy	Caddy
+TLS certificate management	Let's Encrypt / Caddy
+Log storage/indexing	Loki
+Object storage	MinIO
+Metrics collection	gopsutil
+PostgreSQL backup	pg_dump / pgBackRest khi cần
+Git hosting	GitHub
+Authentication federation	OIDC/SAML library hoặc provider
+18.2. Ba vấn đề kỹ thuật cần đầu tư ngay
+1. Agent security
+
+Agent là thành phần có quyền truy cập hệ điều hành. Nếu Agent bị khai thác, attacker có thể kiểm soát server. Vì vậy, mTLS, job allowlist, certificate revocation, least privilege và audit phải có ngay trong MVP.
+
+2. Deployment isolation
+
+Dockerfile và Compose file có thể chứa lệnh độc hại. Không được build source code không đáng tin cậy ngay trên Control Plane hoặc trong môi trường có quyền truy cập production credentials.
+
+3. Reliable job execution
+
+Một job có thể bị Worker crash, Agent mất kết nối hoặc timeout giữa chừng. Cần lease, idempotency, retry, timeout và reconciliation. Đây là nền móng cho deployment, backup và workflow automation.
+19. Kết luận và đề xuất bắt đầu
+Với mục tiêu internal MVP, tôi khuyến nghị xây dựng InfraPilot theo kiến trúc:
+InfraPilot MVP
+Go Modular Monolith
+Control Plane + Worker + Go Agent
+Control Plane
+
+API · Auth · Server · Deployment · Workflow
+
+Go Agent
+
+Metrics · Docker · systemd · Firewall · Jobs
+
+Data Layer
+
+PostgreSQL · Redis · MinIO
+
+Operations
+
+Loki · Caddy · Docker Compose
+
+
+
+Tôi muốn bắt đầu bằng ba deliverables theo thứ tự:
+1. Foundation Repository: tạo Monorepo, Go API, Worker, Next.js Dashboard, PostgreSQL, Redis, migrations, Docker Compose và OpenAPI.
+2. Go Agent MVP: xây dựng Agent registration, mTLS, heartbeat, metrics collector, service manager và Docker manager.
+3. Server Management UI: hoàn thiện server list, server detail, metrics charts, service control, container list và job execution history.
+Sau khi ba phần này hoạt động end-to-end, các module Deployment, Monitoring, Backup và Workflow sẽ có nền tảng để tích hợp mà không cần thay đổi kiến trúc cốt lõi.
+
+Hãy triển khai Deliverable 1: Foundation Repository, tạo bộ source code khởi đầu có thể chạy thực tế bằng Docker Compose, bao gồm cấu trúc thư mục, Go API, Worker, PostgreSQL migrations, Redis queue, authentication, RBAC và OpenAPI.
